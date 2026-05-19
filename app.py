@@ -29,12 +29,19 @@ def fetch_aqi_data(city="Lahore", limit=100):
     headers = {"X-API-Key": st.secrets["OPENAQ_API_KEY"]}
     params = {"city": city, "limit": limit, "order_by": "datetime", "sort": "desc"}
     
-    response = requests.get(url, headers=headers, params=params)
-    if response.status_code == 200:
-        data = response.json().get("results", [])
-        return pd.DataFrame(data)
-    else:
-        st.error("Failed to fetch data from OpenAQ API.")
+    try:
+        response = requests.get(url, headers=headers, params=params)
+        if response.status_code == 200:
+            data = response.json().get("results", [])
+            if len(data) == 0:
+                st.error("Success connecting to OpenAQ, but their Lahore sensors are currently reporting no data.")
+            return pd.DataFrame(data)
+        else:
+            # THIS TELLS US THE EXACT PROBLEM
+            st.error(f"API Error Code {response.status_code}: {response.text}")
+            return pd.DataFrame()
+    except Exception as e:
+        st.error(f"Connection failed: {e}")
         return pd.DataFrame()
 
 # 5. Determine AQI Category 
