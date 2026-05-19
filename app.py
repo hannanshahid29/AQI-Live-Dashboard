@@ -21,25 +21,56 @@ def load_model():
 
 rf_model = load_model()
 
-# 4. Fetch Live API Data (Cached for 15 mins to avoid rate limits)
+# 4. Fetch Live API Data (OpenAQ v3 Migration)
 @st.cache_data(ttl=900)
 def fetch_aqi_data(city="Lahore", limit=100):
-    url = "https://api.openaq.org/v2/measurements"
-    # Note: API key is safely hidden in Streamlit Secrets!
     headers = {"X-API-Key": st.secrets["OPENAQ_API_KEY"]}
-    params = {"city": city, "limit": limit, "order_by": "datetime", "sort": "desc"}
+    
+    # V3 requires GPS coordinates instead of city names. (Lahore: 31.5204 N, 74.3587 E)
+    lat, lon = 31.5204, 74.3587
+    loc_url = f"https://api.openaq.org/v3/locations?coordinates={lat},{lon}&radius=25000&limit=1"
     
     try:
-        response = requests.get(url, headers=headers, params=params)
-        if response.status_code == 200:
-            data = response.json().get("results", [])
-            if len(data) == 0:
-                st.error("Success connecting to OpenAQ, but their Lahore sensors are currently reporting no data.")
-            return pd.DataFrame(data)
-        else:
-            # THIS TELLS US THE EXACT PROBLEM
-            st.error(f"API Error Code {response.status_code}: {response.text}")
+        # Step 1: Find the main active sensor station in Lahore
+        loc_res = requests.get(loc_url, headers=headers)
+        if loc_res.status_code != 200:
+            st.error(f"API v3 Location Error: {loc_res.text}")
             return pd.DataFrame()
+            
+        locations = loc_res.json().get("results", [])
+        if not locations:
+            st.error("OpenAQ has no active sensors in Lahore right now.")
+            return pd.DataFrame()
+            
+        # Step 2: Map the V3 sensor IDs to pollutant names (e.g., Sensor 3916 -> 'pm25')
+        sensor_map = {}
+        for sensor in locations[0].get("sensors", []):
+            sensor_map[sensor["id"]] = sensor["parameter"]["name"]
+            
+        # Step 3: Fetch the last 24 hours of trend data for each sensor
+        formatted_data = []
+        for s_id, param in sensor_map.items():
+            # We only track the 6 pollutants your Machine Learning model was trained on
+            if param not in ['pm25', 'pm10', 'no2', 'so2', 'o3', 'co']:
+                continue
+                
+            m_url = f"https://api.openaq.org/v3/sensors/{s_id}/measurements?limit=24"
+            m_res = requests.get(m_url, headers=headers)
+            if m_res.status_code == 200:
+                for reading in m_res.json().get("results", []):
+                    # Safely extract V3 date formats and values
+                    dt_obj = reading.get("period", {}).get("datetimeTo", reading.get("datetime", {}))
+                    val = reading.get("value", 0)
+                    
+                    # Format exactly how the Streamlit UI expects it
+                    formatted_data.append({
+                        "parameter": param,
+                        "value": val,
+                        "date": {"local": dt_obj.get("local", "")}
+                    })
+                    
+        return pd.DataFrame(formatted_data)
+        
     except Exception as e:
         st.error(f"Connection failed: {e}")
         return pd.DataFrame()
